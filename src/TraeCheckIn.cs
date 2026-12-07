@@ -30,9 +30,11 @@ internal static class TraeCheckIn
         if (Window() == null)
             Process.Start(Exe, "--force-renderer-accessibility");
 
-        bool opened = false;
+        int openAttempts = 0;
+        TimeSpan nextOpen = TimeSpan.Zero;
         bool clicked = false;
         bool foundAccount = false;
+        bool sawMenu = false;
         var timer = Stopwatch.StartNew();
         while (timer.Elapsed < TimeSpan.FromSeconds(60))
         {
@@ -46,7 +48,14 @@ internal static class TraeCheckIn
                         new PropertyCondition(AutomationElement.IsOffscreenProperty, false)));
                     var account = Button(buttons, "accountTrigger-");
                     foundAccount |= account != null;
-                    var signIn = Button(buttons, "accountCheckinButton-");
+                    var menus = window.FindAll(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window),
+                        new PropertyCondition(AutomationElement.IsOffscreenProperty, false)));
+                    var menu = ByClass(menus, "accountPopover-", false);
+                    sawMenu |= menu != null;
+                    var signIn = menu == null ? null : Button(menu.FindAll(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.IsOffscreenProperty, false))), "accountCheckinButton-");
                     if (signIn != null)
                     {
                         var name = signIn.Current.Name;
@@ -61,22 +70,35 @@ internal static class TraeCheckIn
                             if (!clicked) clicked = Invoke(signIn);
                         }
                     }
-                    else if (!opened && !clicked && account != null)
-                        opened = Invoke(account);
+                    else if (menu == null && !clicked && account != null &&
+                        openAttempts < 3 && timer.Elapsed >= nextOpen)
+                    {
+                        openAttempts++;
+                        nextOpen = timer.Elapsed.Add(TimeSpan.FromSeconds(2));
+                        Invoke(account);
+                    }
                 }
             }
             catch (ElementNotAvailableException) { }
             Thread.Sleep(350);
         }
         if (clicked) return context.Log("已点击签到，未确认结果，请检查 TRAE 账号菜单。", 1);
-        if (foundAccount) return context.Log("未找到可用的每日签到按钮，请检查 TRAE 账号菜单。", 1);
+        if (sawMenu) return context.Log("账号菜单已打开，但未找到可用的每日签到按钮。", 1);
+        if (foundAccount) return context.Log("找到头像，但未能确认账号菜单已打开。", 1);
         return context.Log("未读到账户菜单，请确认已登录 TRAE Work，并启用客户端辅助功能。", 1);
     }
 
     private static AutomationElement Button(AutomationElementCollection buttons, string prefix)
     {
-        var matches = buttons.Cast<AutomationElement>()
-            .Where(element => (element.Current.ClassName ?? "").StartsWith(prefix, StringComparison.Ordinal))
+        return ByClass(buttons, prefix, true);
+    }
+
+    private static AutomationElement ByClass(AutomationElementCollection controls, string prefix, bool starts)
+    {
+        var matches = controls.Cast<AutomationElement>()
+            .Where(element => starts
+                ? (element.Current.ClassName ?? "").StartsWith(prefix, StringComparison.Ordinal)
+                : (element.Current.ClassName ?? "").Split(' ').Any(part => part.StartsWith(prefix, StringComparison.Ordinal)))
             .Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
     }
